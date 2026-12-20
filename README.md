@@ -255,6 +255,64 @@ Protected routes require `Authorization: Bearer <jwt>` obtained from BetterAuth'
 
 ---
 
+### Key Response Examples
+
+`GET /api/tuitions?search=physics&mode=Online&page=1&limit=9` (`200 OK`):
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "<object-id>",
+      "title": "HSC Physics Concept Batch",
+      "subject": "Physics",
+      "classLevel": "HSC (Class 11–12)",
+      "mode": "Online",
+      "monthlyFee": 5000,
+      "daysPerWeek": 3,
+      "tutorName": "Arif Hossain",
+      "tutorPlan": "free",
+      "averageRating": 0,
+      "reviewCount": 0,
+      "approvalStatus": "approved",
+      "isActive": true
+    }
+  ],
+  "pagination": {
+    "page": 1,
+    "currentPage": 1,
+    "limit": 9,
+    "total": 1,
+    "totalItems": 1,
+    "totalPages": 1,
+    "hasNextPage": false,
+    "hasPreviousPage": false
+  }
+}
+```
+
+`POST /api/payments/verify` (`200 OK` when confirmed, `202` while settling, `410` if expired):
+
+```json
+{
+  "status": "paid",
+  "data": {
+    "userEmail": "student@example.com",
+    "userName": "Demo Student",
+    "userRole": "student",
+    "planName": "MentorLagbe Pro Student",
+    "amount": 10,
+    "currency": "USD",
+    "transactionId": "sub_...",
+    "stripeSessionId": "cs_test_...",
+    "paymentStatus": "paid",
+    "paidAt": "2026-12-20T12:00:00.000Z"
+  },
+  "message": "Payment confirmed. Your Pro plan is now active."
+}
+```
+
 ## Authentication & Authorization
 
 - BetterAuth runs at `/api/auth/*` (mounted before `express.json()` so request streams stay untouched).
@@ -275,6 +333,25 @@ Protected routes require `Authorization: Bearer <jwt>` obtained from BetterAuth'
 
 ```bash
 stripe listen --forward-to http://localhost:5000/api/stripe/webhook
+```
+
+```mermaid
+sequenceDiagram
+    participant C as Next.js Client
+    participant S as Express API
+    participant ST as Stripe
+    participant DB as MongoDB
+    C->>S: POST /api/payments/checkout { targetRole }
+    S->>ST: Create subscription session ($10 student / $15 tutor)
+    ST-->>S: { url, sessionId }
+    S-->>C: Redirect URL
+    C->>ST: User completes Checkout
+    ST->>S: POST /api/stripe/webhook (raw body + Stripe-Signature)
+    S->>S: Verify signature, amount, currency, role & metadata
+    S->>DB: Upsert payment ($setOnInsert) & set users.plan="pro"
+    C->>S: POST /api/payments/verify { sessionId }
+    S->>ST: Retrieve session to confirm paid status
+    S-->>C: 200 receipt (or 202 pending / 410 expired)
 ```
 
 ---
