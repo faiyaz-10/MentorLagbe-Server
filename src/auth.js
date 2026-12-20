@@ -1,7 +1,11 @@
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
 import { jwt } from "better-auth/plugins";
-import { db } from "./db.js";
+import { connectDB, db } from "./db.js";
+
+// BetterAuth creates field indexes during adapter construction. Connect first so
+// those index operations never run against an uninitialized or expired session.
+await connectDB();
 
 const production = process.env.NODE_ENV === "production";
 const trustedOrigins = (process.env.FRONTEND_URL || process.env.CLIENT_URL || (production ? "" : "http://localhost:3000"))

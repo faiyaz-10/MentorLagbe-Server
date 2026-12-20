@@ -27,7 +27,6 @@ export async function connectDB() {
 
   if (!indexPromise) {
     indexPromise = Promise.all([
-      db.collection("users").createIndex({ email: 1 }, { unique: true }),
       db.collection("tuitions").createIndex({ tutorEmail: 1, createdAt: -1 }),
       db.collection("tuitions").createIndex({ approvalStatus: 1, isActive: 1, createdAt: -1 }),
       db.collection("tuitions").createIndex({ approvalStatus: 1, isActive: 1, subject: 1, classLevel: 1, mode: 1 }),
