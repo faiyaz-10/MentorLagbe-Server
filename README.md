@@ -2,7 +2,7 @@
 
 Express.js + MongoDB backend powering authentication, role-based authorization, tuition moderation, student applications, bookmarks, verified reviews, ImgBB uploads, and Stripe subscriptions for **MentorLagbe**.
 
-**Frontend Docs:** [../client/README.md](../client/README.md) · **Full-Stack Overview:** [../README.md](../README.md) · **Server Repo:** `YOUR_SERVER_REPOSITORY_URL`
+**Frontend Docs:** [../client/README.md](../client/README.md) · **Full-Stack Overview:** [../README.md](../README.md) · **Client Repo:** [github.com/faiyaz-10/MentorLagbe-Client](https://github.com/faiyaz-10/MentorLagbe-Client.git) · **Server Repo:** [github.com/faiyaz-10/MentorLagbe-Server](https://github.com/faiyaz-10/MentorLagbe-Server.git)
 
 ---
 
@@ -278,7 +278,7 @@ Base URL: `http://localhost:5000`. Protected routes expect `Authorization: Beare
 ## Installation & Local Development
 
 ```bash
-git clone YOUR_SERVER_REPOSITORY_URL
+git clone https://github.com/faiyaz-10/MentorLagbe-Server.git
 cd server
 npm install
 cp .env.example .env      # Fill in MongoDB, BetterAuth, Stripe & ImgBB vars
