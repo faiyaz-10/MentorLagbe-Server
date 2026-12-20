@@ -25,17 +25,24 @@ This repository provides the REST API, authentication server, authorization midd
 
 ## Key Backend Features
 
-- **REST API:** Organized Express 4 router under `/api` with strict request validation and consistent HTTP status codes (`400`, `401`, `403`, `404`, `409`, `410`, `413`, `429`, `500`, `502`, `503`).
-- **MongoDB Integration:** Connects to local MongoDB or Atlas using the official MongoDB Node driver with automatic index creation on startup.
-- **Authentication:** BetterAuth (`@better-auth/mongo-adapter` + `jwt` plugin) mounted at `/api/auth/*`, issuing `HttpOnly` cookie sessions and short-lived `EdDSA` (`Ed25519`) JWTs verified via remote JWKS (`/api/auth/jwks`).
-- **Instant Session Revocation:** Embedded `sid` claim checked against MongoDB `sessions` in `verifyToken` so sign-out immediately invalidates Bearer JWTs.
-- **Role-Based Authorization:** Server-side `verifyToken`, `verifyStudent`, `verifyTutor`, and `verifyAdmin` middleware loading fresh user `role` and `plan` from MongoDB.
-- **Public Search, Filtering & Pagination:** MongoDB regex search (escaped safely) by title/subject, class level and mode filters, and `.skip()`/`.limit()` pagination returning metadata (`page`, `currentPage`, `limit`, `total`, `totalItems`, `totalPages`, `hasNextPage`, `hasPreviousPage`).
-- **Tuition & Application Workflows:** Free tutor `2`-post cap (serialized per tutor), re-moderation to `pending` on tutor edits, public visibility strictly enforced (`approvalStatus: "approved"` and `isActive: true`), duplicate application prevention via unique index, own-tuition application guard, and strict ownership/transition checks on applicant acceptance/rejection.
-- **Bookmarks:** Stored in `users.savedTuitionIds` with atomic MongoDB `$expr` cap (`5` for free students, unlimited for Pro).
-- **Reviews & Ratings:** Embedded in `tuitions.reviews[]`, restricted to students with an `accepted` application, integer `1–5` rating, strict `10–1000`-character feedback validation, atomic duplicate prevention (`409`), and server-computed aggregates.
-- **Stripe Subscriptions & Webhooks:** Hosted Checkout (`$10` USD Student Pro / `$15` USD Tutor Pro), raw-body webhook signature verification at `POST /api/stripe/webhook` (plus alias `/api/payments/webhook`), amount/currency/role verification, idempotent payment upserts, and user payment history (`GET /api/payments/me`).
-- **ImgBB Upload Proxy:** Authenticated `POST /api/uploads/image` using Multer memory storage (`8MB` limit) and strict image MIME allowlist so `IMGBB_API_KEY` stays server-side.
+### Core Architecture & Security
+
+- **REST API & Validation:** Express 4 router under `/api` with input validation, safe regex escaping, and consistent HTTP statuses (`400`, `401`, `403`, `404`, `409`, `410`, `413`, `429`, `500`, `502`, `503`).
+- **MongoDB Integration:** Official Node driver connecting to local MongoDB or Atlas with automatic startup indexes across four business collections (`users`, `tuitions`, `applications`, `payments`).
+- **BetterAuth & `EdDSA` JWTs:** Mounted at `/api/auth/*` with `@better-auth/mongo-adapter`, `HttpOnly` session cookies, hashed credentials, and short-lived `Ed25519` JWTs verified via remote JWKS (`/api/auth/jwks`).
+- **Instant Revocation & RBAC:** Checks the JWT `sid` claim against MongoDB `sessions` so sign-out immediately revokes Bearer tokens, then enforces `verifyToken`, `verifyStudent`, `verifyTutor`, and `verifyAdmin` using fresh DB `role` and `plan`.
+
+### Marketplace & Domain Features
+
+| Area | Implemented Behavior |
+| --- | --- |
+| **Search & Pagination** | Escaped case-insensitive MongoDB search (title/subject), class/mode filters, and `.skip()`/`.limit()` pagination metadata (`total`, `totalPages`, `hasNextPage`, `hasPreviousPage`). |
+| **Tuition Management** | Serialized `2`-post Free tutor cap (unlimited Pro), `pending` reset on edits, public visibility locked to `approved` + `isActive: true`, and cascading delete cleanup. |
+| **Applications** | Duplicate prevention via unique index, own-tuition guard, `pending`-only cancellation, and strict tutor ownership/transition checks on accept/reject. |
+| **Bookmarks** | Stored in `users.savedTuitionIds` with atomic MongoDB `$expr` cap (`5` Free / unlimited Pro) and idempotent duplicate handling. |
+| **Reviews & Ratings** | Embedded in `tuitions.reviews[]`, restricted to `accepted` students, integer `1–5` rating, strict `10–1000` char feedback, atomic duplicate check (`409`), and server-computed aggregates. |
+| **Stripe Billing** | Hosted Checkout (`$10` Student / `$15` Tutor), raw-body webhook signature checks at `POST /api/stripe/webhook` (alias `/api/payments/webhook`), amount/currency/role validation, idempotent upserts, and `GET /api/payments/me`. |
+| **ImgBB Upload Proxy** | Authenticated `POST /api/uploads/image` (`multer` memory storage, `8MB` limit, strict image MIME allowlist) keeping `IMGBB_API_KEY` strictly server-side. |
 
 ---
 
