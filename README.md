@@ -1,268 +1,211 @@
-# MentorLagbe — Server API
+# MentorLagbe — Smart Tuition & Mentorship Platform (Server API)
 
-**Smart Tuition & Mentorship Platform (Express.js + MongoDB + BetterAuth + Stripe Backend)**
+Express.js + MongoDB backend powering authentication, role-based authorization, tuition moderation, student applications, bookmarks, verified reviews, ImgBB uploads, and Stripe subscriptions for **MentorLagbe**.
 
-This repository provides the REST API, authentication server, authorization middleware, database indexing/seeding, image upload proxy, and Stripe payment/webhook processing for MentorLagbe.
-
-## Table of Contents
-
-- [Key Backend Features](#key-backend-features)
-- [Technology Stack](#technology-stack)
-- [Project Structure](#project-structure)
-- [Installation & Setup](#installation--setup)
-- [Environment Variables](#environment-variables)
-- [MongoDB Database Structure](#mongodb-database-structure)
-- [API Documentation](#api-documentation)
-- [Authentication & Authorization](#authentication--authorization)
-- [Stripe Integration](#stripe-integration)
-- [Image Upload (ImgBB)](#image-upload-imgbb)
-- [Running Locally](#running-locally)
-- [Database Seeding](#database-seeding)
-- [Deployment](#deployment)
-- [Troubleshooting](#troubleshooting)
+**Frontend Docs:** [../client/README.md](../client/README.md) · **Full-Stack Overview:** [../README.md](../README.md) · **Server Repo:** `YOUR_SERVER_REPOSITORY_URL`
 
 ---
 
-## Key Backend Features
+## Table of Contents
 
-### Core Architecture & Security
+- [Key Features](#key-features)
+- [Technology Stack](#technology-stack)
+- [Backend Architecture](#backend-architecture)
+- [Database Design](#database-design)
+- [API Documentation](#api-documentation)
+- [Authentication & Security](#authentication--security)
+- [Installation & Local Development](#installation--local-development)
+- [Environment Variables](#environment-variables)
+- [Error Handling & Validation](#error-handling--validation)
+- [Deployment](#deployment)
+- [Related Documentation](#related-documentation)
 
-- **REST API & Validation:** Express 4 router under `/api` with input validation, safe regex escaping, and consistent HTTP statuses (`400`, `401`, `403`, `404`, `409`, `410`, `413`, `429`, `500`, `502`, `503`).
-- **MongoDB Integration:** Official Node driver connecting to local MongoDB or Atlas with automatic startup indexes across four business collections (`users`, `tuitions`, `applications`, `payments`).
-- **BetterAuth & `EdDSA` JWTs:** Mounted at `/api/auth/*` with `@better-auth/mongo-adapter`, `HttpOnly` session cookies, hashed credentials, and short-lived `Ed25519` JWTs verified via remote JWKS (`/api/auth/jwks`).
-- **Instant Revocation & RBAC:** Checks the JWT `sid` claim against MongoDB `sessions` so sign-out immediately revokes Bearer tokens, then enforces `verifyToken`, `verifyStudent`, `verifyTutor`, and `verifyAdmin` using fresh DB `role` and `plan`.
+---
 
-### Marketplace & Domain Features
+## Key Features
 
-| Area | Implemented Behavior |
-| --- | --- |
-| **Search & Pagination** | Escaped case-insensitive MongoDB search (title/subject), class/mode filters, and `.skip()`/`.limit()` pagination metadata (`total`, `totalPages`, `hasNextPage`, `hasPreviousPage`). |
-| **Tuition Management** | Serialized `2`-post Free tutor cap (unlimited Pro), `pending` reset on edits, public visibility locked to `approved` + `isActive: true`, and cascading delete cleanup. |
-| **Applications** | Duplicate prevention via unique index, own-tuition guard, `pending`-only cancellation, and strict tutor ownership/transition checks on accept/reject. |
-| **Bookmarks** | Stored in `users.savedTuitionIds` with atomic MongoDB `$expr` cap (`5` Free / unlimited Pro) and idempotent duplicate handling. |
-| **Reviews & Ratings** | Embedded in `tuitions.reviews[]`, restricted to `accepted` students, integer `1–5` rating, strict `10–1000` char feedback, atomic duplicate check (`409`), and server-computed aggregates. |
-| **Stripe Billing** | Hosted Checkout (`$10` Student / `$15` Tutor), raw-body webhook signature checks at `POST /api/stripe/webhook` (alias `/api/payments/webhook`), amount/currency/role validation, idempotent upserts, and `GET /api/payments/me`. |
-| **ImgBB Upload Proxy** | Authenticated `POST /api/uploads/image` (`multer` memory storage, `8MB` limit, strict image MIME allowlist) keeping `IMGBB_API_KEY` strictly server-side. |
+### Authentication & Authorization
+
+- **BetterAuth + MongoDB Adapter:** Mounted at `/api/auth/*` before `express.json()`, handling email/password sign-up/sign-in, `HttpOnly` cookie sessions, and hashed credentials inside BetterAuth's `accounts` collection.
+- **Short-lived `EdDSA` JWTs:** Signs `Ed25519` tokens (`15m` expiry) containing minimal claims (`email`, `sid`); `verifyToken` validates signature, `issuer`, `audience`, and `algorithms: ["EdDSA"]` via remote JWKS (`/api/auth/jwks`).
+- **Instant Sign-Out Revocation:** Verifies `payload.sid` against MongoDB `sessions` on every authenticated request so sign-out immediately invalidates previously issued Bearer JWTs (`401`).
+- **Role-Based Access Control:** `verifyStudent`, `verifyTutor`, and `verifyAdmin` middleware load authoritative `role` and `plan` values directly from MongoDB.
+
+### User Management
+
+- **Profile API (`/api/users/me`):** Read and update `name`, `phone`, `bio`, and `image` with URL/phone validation; propagates updated tutor/student names and student avatars into owned tuitions, applications, and embedded reviews.
+- **Tamper Protection:** `databaseHooks.user.create.before` blocks public `admin` sign-up; `databaseHooks.user.update.before` and `PATCH /api/users/me` strip `role`, `plan`, and `savedTuitionIds`.
+- **Admin Role Control (`/api/admin/users`):** Search members and assign `student`, `tutor`, or `admin` while blocking self-role-change and preventing demotion of the last admin account.
+
+### Tuition Management
+
+- **Lifecycle & Moderation:** New posts default to `approvalStatus: "pending"` and `isActive: true`; tutor edits automatically reset `approvalStatus` to `"pending"` so material changes cannot bypass review.
+- **Free / Pro Quotas:** Free tutors cap at `2` non-deleted posts (pending, approved, rejected, active, or closed) guarded by per-tutor write serialization (`withTutorCreateLock`) and fresh DB plan lookups; Pro tutors post without limit.
+- **Visibility & Cascading Deletes:** Public reads strictly require `approvalStatus: "approved"` and `isActive: true`; deleting a tuition removes its applications and pulls its ID from user bookmarks.
+- **Search, Filtering & Pagination:** Escaped case-insensitive MongoDB regex search (title/subject), subject/class-level/mode filters, and `.skip()`/`.limit()` pagination returning `page`, `currentPage`, `limit`, `total`, `totalItems`, `totalPages`, `hasNextPage`, and `hasPreviousPage`.
+
+### Application Management
+
+- **Validated Submissions (`POST /api/applications`):** Verifies the tuition exists, is approved and active, does not belong to the applicant (`400`), and has no existing duplicate (`409`, backed by unique compound index).
+- **Identity Integrity:** Derives `studentEmail`/`studentName`/`studentPlan`/`priority` from the authenticated session and `tutorEmail`/`tutorName` from the actual tuition document.
+- **Lifecycle Controls:** Students cancel only their own `pending` applications (`deletedCount` guarded); tutors view applicants for own listings (Pro students sorted first) and transition `pending` applications to `accepted` or `rejected` after verifying tuition ownership.
+
+### Bookmarks & Reviews
+
+- **Bookmarks (`users.savedTuitionIds`):** Save, remove, and retrieve approved/active saved tuitions with idempotent duplicate handling and an atomic MongoDB `$expr` cap (`5` Free / unlimited Pro) safe under concurrent requests.
+- **Verified Reviews (`tuitions.reviews[]`):** Restricted to students with an `accepted` application, integer `1–5` rating, strict `10–1000`-char feedback validation (rejects oversized payloads rather than truncating), atomic duplicate prevention (`409`), and public privacy stripping (`studentEmail`/`studentId` omitted).
+- **Aggregates & Eligibility:** Server computes `averageRating` and `totalReviews` dynamically on every read; `GET /api/tuitions/:id/reviews/eligibility` also returns `existingReview` for the authenticated student.
+
+### Payment & Subscription (Stripe)
+
+- **Server-Derived Pricing:** `POST /api/payments/checkout` charges strictly `$10 USD/mo` (Student) or `$15 USD/mo` (Tutor) from `req.user.role`, rejects cross-role attempts (`403`), blocks admins (`403`) and existing Pro users (`409`), and prevents rapid duplicate creations (`429`).
+- **Hardened Raw-Body Webhooks:** `POST /api/stripe/webhook` (plus backwards-compatible alias `POST /api/payments/webhook`) mounts `express.raw()` ahead of `express.json()`, verifies `stripe-signature`, handles `completed`, `async_payment_succeeded`, `async_payment_failed`, and `expired` events, and safely ignores synthetic CLI events lacking app metadata.
+- **Validation & Idempotency:** Confirms `mode === "subscription"`, `payment_status === "paid"`, `currency === "usd"`, exact `amount_total`, `metadata.app`, `userId`, `userEmail`, and DB `user.role`; upserts via `$setOnInsert` with unique `stripeSessionId` and heals plan upgrades on retries (`500` returned on DB errors).
+- **Verification & History:** `POST /api/payments/verify` returns `200` receipt, `202` pending, `410` expired, or `404` missing; `GET /api/payments/me` returns only the authenticated user's payments (`403` on cross-email queries).
+
+### Image Upload (ImgBB)
+
+- **Server-Side Proxy (`POST /api/uploads/image`):** Authenticated upload using `multer` memory storage (`8MB` limit, `413` on overflow) and a strict MIME allowlist (`image/jpeg`, `image/png`, `image/webp`, `image/gif`).
+- **Credential Protection:** Forwards file buffers using server-only `IMGBB_API_KEY` and validates returned URLs before responding.
+
+### Database & Data Management
+
+- **Four Business Collections:** Preserves `users`, `tuitions`, `applications`, and `payments` with startup index creation in `src/db.js` (BetterAuth manages internal `accounts`, `sessions`, `verifications`, `jwks`).
+- **Idempotent Seeding (`src/scripts/seed.js`):** Reads all six `SEED_*` env vars, hashes passwords via BetterAuth, preserves existing users/passwords/plans, seeds `13` approved listings (including ICT) and `4` connected applications, and creates zero fake Stripe payments.
 
 ---
 
 ## Technology Stack
 
-| Package | Version | Purpose |
+| Technology | Version | Purpose |
 | --- | --- | --- |
-| `express` | `^4.22.3` | HTTP server & REST routing |
-| `express-async-errors` | `^3.1.1` | Forward async route errors to Express error handler |
-| `mongodb` | `^7.10.0` | MongoDB database driver |
-| `better-auth` | `^1.7.30` | Email/password authentication, sessions & JWT plugin |
-| `@better-auth/mongo-adapter` | `^1.7.30` | BetterAuth MongoDB adapter |
-| `jose` | `^6.3.1` | Remote JWKS & `EdDSA` JWT verification |
-| `stripe` | `^23.3.0` | Checkout sessions, verification & webhook signature checks |
-| `multer` | `^2.5.0` | Multipart image upload handling (`memoryStorage`, 8MB limit) |
-| `axios` / `form-data` | `^1.22.0` / `^4.0.7` | Server-side ImgBB multipart forwarding |
-| `cors` | `^2.8.6` | Cross-origin credentialed requests |
-| `dotenv` | `^18.0.10` | Environment variable loading |
+| `express` | `^4.22.3` | HTTP server, middleware chain & REST routing |
+| `express-async-errors` | `^3.1.1` | Forwards async handler rejections to centralized error middleware |
+| `mongodb` | `^7.10.0` | Official driver, aggregations, atomic `$expr` updates & indexes |
+| `better-auth` | `^1.7.30` | Email/password auth, cookies, hooks & `EdDSA` JWT plugin |
+| `@better-auth/mongo-adapter` | `^1.7.30` | BetterAuth MongoDB persistence layer |
+| `jose` | `^6.3.1` | Remote JWKS fetching and `EdDSA` JWT verification |
+| `stripe` | `^23.3.0` | Checkout sessions, session retrieval & webhook verification |
+| `multer` | `^2.5.0` | Multipart image buffering (`8MB` limit) |
+| `axios` / `form-data` | `^1.22.0` / `^4.0.7` | Multipart upload forwarding to ImgBB API |
+| `cors` | `^2.8.6` | Origin-allowlisted credentialed CORS |
+| `dotenv` | `^18.0.10` | Loads `server/.env` into `process.env` |
 
-**Node.js requirement:** `>=20.19.0` (ES Modules, `"type": "module"`).
-
----
-
-## Project Structure
-
-```text
-server/
-├── .env.example
-├── .gitignore
-├── package.json
-└── src/
-    ├── index.js                 # Express bootstrap, CORS, BetterAuth, raw webhook mount
-    ├── db.js                    # MongoDB connection & startup indexes
-    ├── auth.js                  # BetterAuth config, role/plan hooks, JWT plugin
-    ├── utils.js                 # ObjectId, URL, boolean, safeText & public projections
-    ├── middleware/
-    │   └── auth.js              # verifyToken (JWKS + sid revocation), verifyStudent/Tutor/Admin
-    ├── routes/
-    │   └── api.js               # All REST routes + handleStripeWebhook
-    └── scripts/
-        └── seed.js              # Idempotent development demo data seed
-```
+**Runtime requirement:** Node.js `>=20.19.0` (ES Modules, `"type": "module"`).
 
 ---
 
-## Installation & Setup
+## Backend Architecture
 
-```bash
-git clone YOUR_SERVER_REPOSITORY_URL
-cd server
-npm install
+```mermaid
+flowchart LR
+    C["Next.js Client"] -->|"CORS + Credentials"| EX["Express App (index.js)"]
+    EX -->|"/api/auth/*"| BA["BetterAuth Handler"]
+    EX -->|"/api/stripe/webhook\n(express.raw)"| WH["handleStripeWebhook"]
+    EX -->|"/api/* (express.json)"| RT["REST Router (routes/api.js)"]
+    RT --> MW["verifyToken (JWKS + sid)\nverifyStudent / Tutor / Admin"]
+    MW --> DB[("MongoDB\nusers · tuitions · applications · payments")]
+    BA --> DB
+    WH --> ST["Stripe Webhook Verify"]
+    WH --> DB
+    RT -->|"POST /api/uploads/image"| IMG["ImgBB API"]
 ```
 
-Copy the environment template:
-
-```bash
-# macOS / Linux
-cp .env.example .env
-
-# Windows (PowerShell)
-Copy-Item .env.example .env
-```
+Middleware order in `src/index.js` is deliberate: CORS runs first, BetterAuth mounts before `express.json()` so it receives the untouched request stream, raw-body Stripe webhook routes mount before `express.json()` so signature verification receives the exact `Buffer`, and `apiRouter` handles JSON routes afterward.
 
 ---
 
-## Environment Variables
+## Database Design
 
-Configure these in `server/.env` (never commit `.env`):
+Four business collections (plus BetterAuth internal collections `accounts`, `sessions`, `verifications`, `jwks`):
 
-```env
-NODE_ENV=development
-PORT=5000
-FRONTEND_URL=http://localhost:3000
-# Optional fallback if FRONTEND_URL is not set:
-# CLIENT_URL=http://localhost:3000
-
-MONGODB_URI=mongodb://127.0.0.1:27017
-DB_NAME=mentorlagbe
-
-BETTER_AUTH_SECRET=replace-this-with-a-random-secret-at-least-32-characters
-BETTER_AUTH_URL=http://localhost:5000
-
-IMGBB_API_KEY=
-
-STRIPE_SECRET_KEY=
-STRIPE_WEBHOOK_SECRET=
-
-SEED_ADMIN_EMAIL=admin@mentorlagbe.local
-SEED_ADMIN_PASSWORD=replace-with-local-admin-password
-SEED_TUTOR_EMAIL=tutor@mentorlagbe.local
-SEED_TUTOR_PASSWORD=replace-with-local-tutor-password
-SEED_STUDENT_EMAIL=student@mentorlagbe.local
-SEED_STUDENT_PASSWORD=replace-with-local-student-password
-```
-
-| Variable | Required | Purpose |
+| Collection | Key Fields | Indexes |
 | --- | --- | --- |
-| `NODE_ENV` | No | Set to `production` on live deployments (enforces `HTTPS` redirects & `SameSite=None; Secure` cookies). |
-| `PORT` | No | HTTP listen port (default: `5000`). |
-| `FRONTEND_URL` | Yes | Comma-separated allowed frontend origins for CORS & BetterAuth `trustedOrigins`. Trailing slashes are stripped automatically. |
-| `CLIENT_URL` | No | Optional alias fallback if `FRONTEND_URL` is unset. |
-| `MONGODB_URI` | Yes | MongoDB connection string (local or Atlas SRV). |
-| `DB_NAME` | No | Target database name (default: `mentorlagbe`). |
-| `BETTER_AUTH_SECRET` | Yes | High-entropy secret (`>= 32` characters) used by BetterAuth to sign cookies and encrypt JWKS private keys. |
-| `BETTER_AUTH_URL` | Yes | Public origin of this API server (derives JWT `issuer`, `audience`, and JWKS URL). |
-| `IMGBB_API_KEY` | For uploads | ImgBB API key kept strictly server-side (`POST /api/uploads/image` returns `503` if unset). |
-| `STRIPE_SECRET_KEY` | For billing | Stripe server key (`sk_test_...` or `sk_live_...`). Checkout/verify return `503` if unset. |
-| `STRIPE_WEBHOOK_SECRET` | For webhooks | Stripe signing secret (`whsec_...`). Webhook route returns `503` if unset. |
-| `SEED_*` | For seeding | Optional demo account overrides read by `src/scripts/seed.js`. |
+| `users` | `_id`, `name`, `email`, `image`, `role` (`student`\|`tutor`\|`admin`), `phone`, `bio`, `plan` (`free`\|`pro`), `savedTuitionIds[]`, `createdAt`, `updatedAt` | `users_email_uidx` (unique), `savedTuitionIds_1` (sparse) |
+| `tuitions` | `_id`, `title`, `subject`, `classLevel`, `mode`, `location`, `monthlyFee`, `daysPerWeek`, `bannerImage`, `description`, `tutorId`, `tutorName`, `tutorEmail`, `approvalStatus` (`pending`\|`approved`\|`rejected`), `isActive`, `reviews[]`, `reviewedAt`, `reviewedBy`, `createdAt`, `updatedAt` | `tutorEmail_1_createdAt_-1`, `approvalStatus_1_isActive_1_createdAt_-1`, `approvalStatus_1_isActive_1_subject_1_classLevel_1_mode_1`, `reviews.studentEmail_1` (sparse) |
+| `applications` | `_id`, `tuitionId`, `tuitionTitle`, `subject`, `monthlyFee`, `tutorName`, `tutorEmail`, `studentName`, `studentEmail`, `studentPhone`, `studentPlan`, `priority`, `preferredSchedule`, `studentNote`, `status` (`pending`\|`accepted`\|`rejected`), `appliedAt`, `reviewedAt` | `tuitionId_1_studentEmail_1` (unique), `tutorEmail_1_status_1` |
+| `payments` | `_id`, `userEmail`, `userName`, `userRole`, `planName`, `amount`, `currency`, `transactionId`, `stripeSessionId`, `paymentStatus` (`paid`), `paidAt` | `stripeSessionId_1` (unique, sparse), `userEmail_1_paidAt_-1` |
 
----
-
-## MongoDB Database Structure
-
-The application uses **exactly four business collections**:
-
-1. **`users`**
-   - Key fields: `_id`, `name`, `email`, `image`, `role` (`student` \| `tutor` \| `admin`), `phone`, `bio`, `plan` (`free` \| `pro`), `savedTuitionIds` (`string[]`), `createdAt`, `updatedAt`.
-   - Indexes: `users_email_uidx` (unique, managed by BetterAuth), `savedTuitionIds_1` (sparse).
-2. **`tuitions`**
-   - Key fields: `_id`, `title`, `subject`, `classLevel`, `mode` (`Online` \| `Offline`), `location`, `monthlyFee`, `daysPerWeek`, `bannerImage`, `description`, `tutorId`, `tutorName`, `tutorEmail`, `approvalStatus` (`pending` \| `approved` \| `rejected`), `isActive`, `reviews` (embedded array: `id`, `studentId`, `studentEmail`, `studentName`, `studentImage`, `rating`, `feedback`, `comment`, `createdAt`), `reviewedAt`, `reviewedBy`, `createdAt`, `updatedAt`.
-   - Indexes: `tutorEmail_1_createdAt_-1`, `approvalStatus_1_isActive_1_createdAt_-1`, `approvalStatus_1_isActive_1_subject_1_classLevel_1_mode_1`, `reviews.studentEmail_1` (sparse).
-3. **`applications`**
-   - Key fields: `_id`, `tuitionId`, `tuitionTitle`, `subject`, `monthlyFee`, `tutorName`, `tutorEmail`, `studentName`, `studentEmail`, `studentPhone`, `studentPlan`, `priority`, `preferredSchedule`, `studentNote`, `status` (`pending` \| `accepted` \| `rejected`), `appliedAt`, `reviewedAt`.
-   - Indexes: `tuitionId_1_studentEmail_1` (unique), `tutorEmail_1_status_1`.
-4. **`payments`**
-   - Key fields: `_id`, `userEmail`, `userName`, `userRole`, `planName`, `amount`, `currency`, `transactionId`, `stripeSessionId`, `paymentStatus` (`paid`), `paidAt`.
-   - Indexes: `stripeSessionId_1` (unique, sparse), `userEmail_1_paidAt_-1`.
-
-**Relationships:** `users.email -> tuitions.tutorEmail`, `tuitions._id -> applications.tuitionId`, `users.email -> applications.studentEmail`, `tuitions.tutorEmail -> applications.tutorEmail`, `users.email -> payments.userEmail`.
-
-**BetterAuth internal collections:** BetterAuth additionally manages `accounts` (hashed credentials), `sessions`, `verifications`, and `jwks` (encrypted signing key pairs). Plain-text passwords are never stored in `users`.
+Relationships link `users.email -> tuitions.tutorEmail`, `tuitions._id -> applications.tuitionId`, `users.email -> applications.studentEmail`, `tuitions.tutorEmail -> applications.tutorEmail`, and `users.email -> payments.userEmail`.
 
 ---
 
 ## API Documentation
 
-Base URL: `http://localhost:5000`
+Base URL: `http://localhost:5000`. Protected routes expect `Authorization: Bearer <jwt>` from `GET /api/auth/token`.
 
-Protected routes require `Authorization: Bearer <jwt>` obtained from BetterAuth's `GET /api/auth/token`. Common error shape: `{ "message": "..." }`.
+### Authentication & Public Health
 
-### Authentication (BetterAuth)
+| Method | Endpoint | Description | Auth | Role |
+| --- | --- | --- | --- | --- |
+| `ALL` | `/api/auth/*` | BetterAuth handlers (`sign-up/email`, `sign-in/email`, `sign-out`, `get-session`, `token`, `jwks`) | Cookie / Public | Any |
+| `GET` | `/api/health` | Service health check (`{ status: "ok", service, time }`) | Public | Any |
+| `GET` | `/api/stats/public` | Aggregate counts (`approvedTuitions`, `tutors`, `students`, `acceptanceRate`, `reviewedApplications`) | Public | Any |
 
-| Method | Endpoint | Auth | Purpose |
-| --- | --- | --- | --- |
-| `ALL` | `/api/auth/*` | Public / Cookie | BetterAuth endpoints (including `POST /api/auth/sign-up/email`, `POST /api/auth/sign-in/email`, `POST /api/auth/sign-out`, `GET /api/auth/get-session`, `GET /api/auth/token`, `GET /api/auth/jwks`). |
+### Tuitions
 
-### Public Health, Stats & Tuitions
-
-| Method | Endpoint | Auth | Purpose / Params |
-| --- | --- | --- | --- |
-| `GET` | `/api/health` | Public | API health status (`{ status: "ok", service, time }`). |
-| `GET` | `/api/stats/public` | Public | Live aggregate counts (`approvedTuitions`, `tutors`, `students`, `acceptanceRate`, `reviewedApplications`). |
-| `GET` | `/api/tuitions` | Public | List approved & active tuitions. Query: `search`, `subject`, `classLevel`, `mode`, `page` (default `1`), `limit` (`1–24`, default `9`). Returns `{ success, data, pagination }`. |
-| `GET` | `/api/tuitions/:id` | Public | Single approved & active tuition with sanitized public tutor profile (`tutorEmail`/`tutorPhone` stripped). Errors: `400`, `404`. |
-
-### Reviews (Embedded in `tuitions`)
-
-| Method | Endpoint | Auth / Role | Purpose / Body |
-| --- | --- | --- | --- |
-| `GET` | `/api/tuitions/:id/reviews/summary` | Public | Returns `{ success, data: { averageRating, totalReviews } }`. |
-| `GET` | `/api/tuitions/:id/reviews` | Public | Returns sanitized public reviews (no `studentEmail`/`studentId`) + `summary`. |
-| `GET` | `/api/tuitions/:id/reviews/eligibility` | `verifyToken`, `verifyStudent` | Returns `{ canReview, hasAcceptedApplication, alreadyReviewed, existingReview }`. |
-| `POST` | `/api/tuitions/:id/reviews` | `verifyToken`, `verifyStudent` | Body: `{ rating (integer 1–5), feedback (10–1000 chars) }` (`comment` also accepted). Requires accepted application; prevents duplicates atomically (`409`). Returns `201`. |
+| Method | Endpoint | Description | Auth | Role |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/tuitions` | Search (`search`), filter (`subject`, `classLevel`, `mode`), paginate (`page`, `limit` `1–24`) approved & active listings | Public | Any |
+| `GET` | `/api/tuitions/:id` | Single approved & active listing with sanitized public tutor profile | Public | Any |
+| `GET` | `/api/tutor/tuitions` | List authenticated tutor's own listings | Required | Tutor |
+| `POST` | `/api/tutor/tuitions` | Create listing (`pending`, `isActive: true`; Free cap `2`) | Required | Tutor |
+| `PATCH` | `/api/tutor/tuitions/:id` | Edit own listing (resets `approvalStatus` to `pending`) | Required | Tutor |
+| `PATCH` | `/api/tutor/tuitions/:id/active` | Toggle visibility (`{ isActive: boolean }`) | Required | Tutor |
+| `DELETE` | `/api/tutor/tuitions/:id` | Delete own listing, cascade applications, clean bookmarks | Required | Tutor |
 
 ### Users, Bookmarks & Image Upload
 
-| Method | Endpoint | Auth / Role | Purpose / Body |
-| --- | --- | --- | --- |
-| `GET` | `/api/users/me` | `verifyToken` | Returns sanitized profile of authenticated user. |
-| `PATCH` | `/api/users/me` | `verifyToken` | Body: `{ name, phone, bio, image }`. Ignores `role`, `plan`, and `savedTuitionIds`; propagates name/image updates to owned records/reviews. |
-| `GET` | `/api/users/bookmarks` | `verifyToken`, `verifyStudent` | Returns `{ success, data, ids }` for approved & active saved tuitions. |
-| `POST` | `/api/users/bookmarks/:tuitionId` | `verifyToken`, `verifyStudent` | Atomically saves tuition (idempotent `200`; free cap `5`, then `403`). |
-| `DELETE` | `/api/users/bookmarks/:tuitionId` | `verifyToken`, `verifyStudent` | Removes bookmark safely (even if tuition was deleted). |
-| `POST` | `/api/uploads/image` | `verifyToken` | `multipart/form-data` field `image` (`JPG`/`PNG`/`WEBP`/`GIF`, max `8MB`). Returns `{ success, data: { url, displayUrl, deleteUrl } }`. Errors: `400`, `413`, `502`, `503`. |
+| Method | Endpoint | Description | Auth | Role |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/users/me` | Fetch sanitized authenticated profile | Required | Any |
+| `PATCH` | `/api/users/me` | Update `name`, `phone`, `bio`, `image` (ignores `role`/`plan`/`savedTuitionIds`) | Required | Any |
+| `GET` | `/api/users/bookmarks` | List approved & active bookmarked tuitions (`data` + `ids`) | Required | Student |
+| `POST` | `/api/users/bookmarks/:tuitionId` | Atomically save tuition (idempotent; Free cap `5`) | Required | Student |
+| `DELETE` | `/api/users/bookmarks/:tuitionId` | Remove bookmark safely | Required | Student |
+| `POST` | `/api/uploads/image` | Multipart upload (field `image`, max `8MB`) proxied to ImgBB | Required | Any |
 
-### Student Applications
+### Applications & Tutor Applicants
 
-| Method | Endpoint | Auth / Role | Purpose / Body |
-| --- | --- | --- | --- |
-| `POST` | `/api/applications` | `verifyToken`, `verifyStudent` | Body: `{ tuitionId, phone, preferredSchedule, studentNote }`. Blocks missing/pending/inactive (`404`), own tuition (`400`), and duplicate (`409`). Returns `201`. |
-| `GET` | `/api/applications/me` | `verifyToken`, `verifyStudent` | List authenticated student's applications (newest first). |
-| `DELETE` | `/api/applications/:id` | `verifyToken`, `verifyStudent` | Cancel own `pending` application (`403` wrong owner, `409` not pending). |
+| Method | Endpoint | Description | Auth | Role |
+| --- | --- | --- | --- | --- |
+| `POST` | `/api/applications` | Submit application (`{ tuitionId, phone, preferredSchedule, studentNote }`) | Required | Student |
+| `GET` | `/api/applications/me` | List authenticated student's applications | Required | Student |
+| `DELETE` | `/api/applications/:id` | Cancel own `pending` application | Required | Student |
+| `GET` | `/api/tutor/applicants` | List applicants for own tuitions (Pro priority first) | Required | Tutor |
+| `PATCH` | `/api/tutor/applicants/:id/status` | Transition `pending` application to `accepted` or `rejected` | Required | Tutor |
 
-### Tutor Operations
+### Reviews
 
-| Method | Endpoint | Auth / Role | Purpose / Body |
-| --- | --- | --- | --- |
-| `GET` | `/api/tutor/tuitions` | `verifyToken`, `verifyTutor` | List authenticated tutor's listings. |
-| `POST` | `/api/tutor/tuitions` | `verifyToken`, `verifyTutor` | Create listing (`approvalStatus: "pending"`, `isActive: true`). Free cap: `2` non-deleted posts (`403`). Returns `201`. |
-| `PATCH` | `/api/tutor/tuitions/:id` | `verifyToken`, `verifyTutor` | Update own listing; always resets `approvalStatus` to `"pending"`. |
-| `PATCH` | `/api/tutor/tuitions/:id/active` | `verifyToken`, `verifyTutor` | Body: `{ isActive: true | false }` (strict boolean). |
-| `DELETE` | `/api/tutor/tuitions/:id` | `verifyToken`, `verifyTutor` | Delete own listing, its applications, and pull from user bookmarks. |
-| `GET` | `/api/tutor/applicants` | `verifyToken`, `verifyTutor` | List applicants for own listings (Pro students sorted first). |
-| `PATCH` | `/api/tutor/applicants/:id/status` | `verifyToken`, `verifyTutor` | Body: `{ status: "accepted" | "rejected" }`. Verifies tuition ownership (`403`) and `pending` status (`409`). |
+| Method | Endpoint | Description | Auth | Role |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/tuitions/:id/reviews/summary` | Computed `{ averageRating, totalReviews }` | Public | Any |
+| `GET` | `/api/tuitions/:id/reviews` | Sanitized public reviews + `summary` | Public | Any |
+| `GET` | `/api/tuitions/:id/reviews/eligibility` | `{ canReview, hasAcceptedApplication, alreadyReviewed, existingReview }` | Required | Student |
+| `POST` | `/api/tuitions/:id/reviews` | Submit `{ rating (1–5), feedback (10–1000 chars) }` (`comment` alias supported) | Required | Student |
 
 ### Payments & Stripe Webhooks
 
-| Method | Endpoint | Auth | Purpose / Body |
-| --- | --- | --- | --- |
-| `GET` | `/api/payments/me` | `verifyToken` | Authenticated user's payment history (`403` if query tries another `userEmail`/`email`). |
-| `POST` | `/api/payments/checkout` | `verifyToken` | Optional `{ targetRole }` (must match account role or `403`). Rejects admins (`403`), existing Pro (`409`), concurrent lock (`429`). Returns `{ data: { url, sessionId } }`. |
-| `POST` | `/api/payments/verify` | `verifyToken` | Body: `{ sessionId }`. Validates `cs_(test|live)_...` (`400`), ownership (`403`), returns `202` pending, `410` expired, `404` missing, or `200` with verified payment receipt. |
-| `POST` | `/api/stripe/webhook` | Stripe Signature | Primary raw-body webhook handler (mounted before `express.json()`). |
-| `POST` | `/api/payments/webhook` | Stripe Signature | Backwards-compatible alias for `/api/stripe/webhook`. |
+| Method | Endpoint | Description | Auth | Role |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/payments/me` | Authenticated user's payment history (`403` on other email query) | Required | Any |
+| `POST` | `/api/payments/checkout` | Create Stripe subscription Checkout session (optional `{ targetRole }`) | Required | Student / Tutor |
+| `POST` | `/api/payments/verify` | Retrieve & verify Checkout session (`{ sessionId }`) | Required | Owner |
+| `POST` | `/api/stripe/webhook` | Primary raw-body Stripe webhook endpoint | `Stripe-Signature` | Stripe |
+| `POST` | `/api/payments/webhook` | Backwards-compatible alias for `/api/stripe/webhook` | `Stripe-Signature` | Stripe |
 
 ### Admin Operations
 
-| Method | Endpoint | Auth / Role | Purpose / Params / Body |
-| --- | --- | --- | --- |
-| `GET` | `/api/admin/stats` | `verifyToken`, `verifyAdmin` | `totalUsers`, `totalTutors`, `pendingTuitions`, `approvedTuitions`, `totalRevenue` (verified `paid` only), `recentUsers`, `recentPayments`. |
-| `GET` | `/api/admin/users` | `verifyToken`, `verifyAdmin` | List/search users (`?search=`). |
-| `PATCH` | `/api/admin/users/:id/role` | `verifyToken`, `verifyAdmin` | Body: `{ role: "student" | "tutor" | "admin" }`. Blocks self-change and demoting the last admin (`400`). |
-| `GET` | `/api/admin/tuitions` | `verifyToken`, `verifyAdmin` | List tuitions (optional `?status=pending|approved|rejected`). |
-| `PATCH` | `/api/admin/tuitions/:id/review` | `verifyToken`, `verifyAdmin` | Body: `{ approvalStatus: "approved" | "rejected" }`. |
-| `GET` | `/api/admin/payments` | `verifyToken`, `verifyAdmin` | Filter/sort payment records (`search`, `role`, `status`, `sort`). |
+| Method | Endpoint | Description | Auth | Role |
+| --- | --- | --- | --- | --- |
+| `GET` | `/api/admin/stats` | Platform KPIs, verified revenue, recent users & paid payments | Required | Admin |
+| `GET` | `/api/admin/users` | List/search members (`?search=`) | Required | Admin |
+| `PATCH` | `/api/admin/users/:id/role` | Update role (`student`/`tutor`/`admin`); blocks self & last-admin demotion | Required | Admin |
+| `GET` | `/api/admin/tuitions` | List tuitions (optional `?status=pending\|approved\|rejected`) | Required | Admin |
+| `PATCH` | `/api/admin/tuitions/:id/review` | Approve or reject listing (`{ approvalStatus }`) | Required | Admin |
+| `GET` | `/api/admin/payments` | Filter/sort transactions (`search`, `role`, `status`, `sort`) | Required | Admin |
 
----
-
-### Key Response Examples
+### Verified Response Examples
 
 `GET /api/tuitions?search=physics&mode=Online&page=1&limit=9` (`200 OK`):
 
@@ -299,7 +242,7 @@ Protected routes require `Authorization: Bearer <jwt>` obtained from BetterAuth'
 }
 ```
 
-`POST /api/payments/verify` (`200 OK` when confirmed, `202` while settling, `410` if expired):
+`POST /api/payments/verify` (`200 OK` on paid; `202` pending; `410` expired):
 
 ```json
 {
@@ -320,107 +263,115 @@ Protected routes require `Authorization: Bearer <jwt>` obtained from BetterAuth'
 }
 ```
 
-## Authentication & Authorization
+---
 
-- BetterAuth runs at `/api/auth/*` (mounted before `express.json()` so request streams stay untouched).
-- `databaseHooks.user.create.before` downgrades any public non-`tutor` signup role (including `admin`) to `student`.
-- `databaseHooks.user.update.before` strips `role`, `plan`, `savedTuitionIds`, and `bookmarks`.
-- JWT plugin signs `EdDSA` (`Ed25519`) tokens expiring in `15m` with minimal claims (`email`, `sid`).
-- `verifyToken` verifies signature, `issuer`, `audience`, `algorithms: ["EdDSA"]`, `exp`, and checks `payload.sid` against MongoDB `sessions` (revoked immediately on sign-out), then attaches fresh user data (`role`, `plan`) from `users`.
+## Authentication & Security
+
+- **JWKS + Revocation:** `verifyToken` pins `algorithms: ["EdDSA"]`, verifies `iss`/`aud`/`exp`, confirms `payload.sid` is active in `sessions`, and fetches authoritative user fields from `users`.
+- **Privilege Guards:** Public sign-up cannot assign `admin`; profile updates strip `role`, `plan`, and `savedTuitionIds`; ownership filters protect edits, deletes, cancellations, applicant transitions, and payment history.
+- **Payment Security:** Checkout ignores client amounts/currencies/currencies; webhooks verify raw-body signatures, exact `amount_total`, `currency`, `metadata.app`, `userId`, `userEmail`, and DB role before idempotent upserts.
+- **Secret Hygiene:** Startup checks log only prefix/mode status (never secret values). `server/.gitignore` excludes `.env`, `.env.*`, and `node_modules/`.
+- **Single-process caveat:** `withTutorCreateLock` is in-memory per Node process; swap to a distributed lock if scaling horizontally (bookmarks and Stripe payments are already atomic in MongoDB).
 
 ---
 
-## Stripe Integration
-
-- **Plans:** Student Pro = `$10 USD/month`; Tutor Pro = `$15 USD/month` (always determined server-side from `req.user.role`).
-- **Webhook route:** `POST /api/stripe/webhook` (alias: `POST /api/payments/webhook`), mounted with `express.raw({ type: "application/json", limit: "1mb" })` ahead of `express.json()`.
-- **Events handled:** `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, and `checkout.session.expired`.
-- **Verification & idempotency:** Verifies `stripe-signature` via `stripe.webhooks.constructEvent`, checks `mode === "subscription"`, `payment_status === "paid"`, `currency === "usd"`, exact `amount_total` (`1000` / `1500`), `metadata.app`, `userId`, `userEmail`, and DB `user.role`. Upserts into `payments` using `$setOnInsert` with unique `stripeSessionId` and runs idempotent `users.updateOne({ _id, role }, { $set: { plan: "pro" } })`. Returns `500` on database failures so Stripe retries cleanly.
-- **Local webhook testing:**
+## Installation & Local Development
 
 ```bash
-stripe listen --forward-to http://localhost:5000/api/stripe/webhook
+git clone YOUR_SERVER_REPOSITORY_URL
+cd server
+npm install
+cp .env.example .env      # Fill in MongoDB, BetterAuth, Stripe & ImgBB vars
 ```
 
-```mermaid
-sequenceDiagram
-    participant C as Next.js Client
-    participant S as Express API
-    participant ST as Stripe
-    participant DB as MongoDB
-    C->>S: POST /api/payments/checkout { targetRole }
-    S->>ST: Create subscription session ($10 student / $15 tutor)
-    ST-->>S: { url, sessionId }
-    S-->>C: Redirect URL
-    C->>ST: User completes Checkout
-    ST->>S: POST /api/stripe/webhook (raw body + Stripe-Signature)
-    S->>S: Verify signature, amount, currency, role & metadata
-    S->>DB: Upsert payment ($setOnInsert) & set users.plan="pro"
-    C->>S: POST /api/payments/verify { sessionId }
-    S->>ST: Retrieve session to confirm paid status
-    S-->>C: 200 receipt (or 202 pending / 410 expired)
+Available scripts (`package.json`):
+
+```bash
+npm run seed    # Idempotent demo seed (accounts, 13 tuitions, 4 applications, 0 fake payments)
+npm run dev     # Start API with watch reload on http://localhost:5000
+npm run check   # Node syntax checks across all src/*.js modules
+npm run start   # Production start (node src/index.js)
 ```
+
+*(Note: No automated test runner script is defined in `package.json`. For local Stripe webhook testing, run `stripe listen --forward-to http://localhost:5000/api/stripe/webhook`.)*
 
 ---
 
-## Image Upload (ImgBB)
+## Environment Variables
 
-- Endpoint: `POST /api/uploads/image` (authenticated).
-- Field name: `image` (`multipart/form-data`).
-- Validation: Multer `memoryStorage`, `8MB` max (`413` on overflow), strict MIME allowlist (`image/jpeg`, `image/png`, `image/webp`, `image/gif`).
-- Forwards file buffer to `https://api.imgbb.com/1/upload` using server-only `IMGBB_API_KEY` and validates the returned image URL before responding.
-
----
-
-## Running Locally
-
-Available scripts in `package.json`:
-
-| Script | Command | Description |
+| Variable | Purpose | Required |
 | --- | --- | --- |
-| `dev` | `npm run dev` | Start API with watch reload (`node --watch src/index.js`). |
-| `start` | `npm run start` | Start API in production mode (`node src/index.js`). |
-| `seed` | `npm run seed` | Run idempotent demo data seed (`node src/scripts/seed.js`). |
-| `check` | `npm run check` | Syntax-check all server JS modules (`node --check`). |
+| `NODE_ENV` | `development` or `production` (controls HTTPS enforcement & cookie flags) | No |
+| `PORT` | Listen port (default `5000`) | No |
+| `FRONTEND_URL` | Comma-separated allowed CORS / BetterAuth frontend origins (trailing slashes stripped) | Yes |
+| `CLIENT_URL` | Optional alias fallback if `FRONTEND_URL` is unset | No |
+| `MONGODB_URI` | Local MongoDB or Atlas SRV connection string | Yes |
+| `DB_NAME` | Database name (default `mentorlagbe`) | No |
+| `BETTER_AUTH_SECRET` | High-entropy secret (`>=32` chars) for cookies & encrypted JWKS keys | Yes |
+| `BETTER_AUTH_URL` | Public origin of this API (JWT `iss`, `aud`, JWKS URL) | Yes |
+| `IMGBB_API_KEY` | Server-only ImgBB API key (`503` on upload if unset) | For uploads |
+| `STRIPE_SECRET_KEY` | Stripe key (`sk_test_...` / `sk_live_...`) (`503` if unset) | For billing |
+| `STRIPE_WEBHOOK_SECRET` | Stripe signing secret (`whsec_...`) (`503` if unset) | For webhooks |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Demo admin account for `npm run seed` | For seeding |
+| `SEED_TUTOR_EMAIL` / `SEED_TUTOR_PASSWORD` | Demo tutor account for `npm run seed` | For seeding |
+| `SEED_STUDENT_EMAIL` / `SEED_STUDENT_PASSWORD` | Demo student account for `npm run seed` | For seeding |
 
-Health check: `GET http://localhost:5000/api/health`.
+Safe `.env.example` template (placeholders only):
+
+```env
+NODE_ENV=development
+PORT=5000
+FRONTEND_URL=http://localhost:3000
+# CLIENT_URL=http://localhost:3000
+
+MONGODB_URI=mongodb://127.0.0.1:27017
+DB_NAME=mentorlagbe
+
+BETTER_AUTH_SECRET=replace-with-a-random-secret-at-least-32-characters
+BETTER_AUTH_URL=http://localhost:5000
+
+IMGBB_API_KEY=
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+
+SEED_ADMIN_EMAIL=admin@mentorlagbe.local
+SEED_ADMIN_PASSWORD=replace-with-local-admin-password
+SEED_TUTOR_EMAIL=tutor@mentorlagbe.local
+SEED_TUTOR_PASSWORD=replace-with-local-tutor-password
+SEED_STUDENT_EMAIL=student@mentorlagbe.local
+SEED_STUDENT_PASSWORD=replace-with-local-student-password
+```
 
 ---
 
-## Database Seeding
+## Error Handling & Validation
 
-Run the idempotent development seed script:
+All API errors return JSON `{ "message": "<safe user-facing message>" }` without exposing stack traces, credentials, or raw tokens.
 
-```bash
-npm run seed
-```
-
-- Creates/preserves demo accounts using `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD`, `SEED_TUTOR_EMAIL` / `SEED_TUTOR_PASSWORD`, `SEED_STUDENT_EMAIL` / `SEED_STUDENT_PASSWORD` (defaults: `admin@mentorlagbe.local`, `tutor@mentorlagbe.local`, `student@mentorlagbe.local`) plus connected mentor/learner demo profiles.
-- Ensures **13** approved & active tuition listings (including ICT) and **4** connected sample applications.
-- Creates **zero** fake Stripe payment records.
-- Safe to re-run repeatedly: uses `$setOnInsert` and skips existing user profiles/passwords/subscriptions.
-- Passwords are hashed by BetterAuth (`accounts` collection) — never stored in plaintext. Set your own seed passwords in `server/.env` and never use demo credentials in production.
+| Status | Meaning / Example |
+| --- | --- |
+| `400` | Invalid ObjectId, malformed checkout session ID, invalid rating/feedback length, bad signature, self-role change |
+| `401` | Missing/invalid/expired JWT or revoked session |
+| `403` | Insufficient role, wrong owner, cross-role checkout, Free plan cap reached (`2` posts / `5` bookmarks), non-accepted review attempt |
+| `404` | Missing, unapproved, rejected, or inactive resource |
+| `409` | Duplicate application, duplicate review, non-pending cancel/update, already Pro |
+| `410` | Expired Stripe Checkout session |
+| `413` | Uploaded image exceeds `8MB` |
+| `429` | Concurrent duplicate checkout session request in progress |
+| `500` / `502` / `503` | Unexpected server/DB error (triggers Stripe retry on webhooks), upstream failure, or missing provider env key |
 
 ---
 
 ## Deployment
 
-- Host on any Node.js `>=20.19.0` platform (Render, Railway, Fly.io, VPS, etc.).
-- Set `NODE_ENV=production`, `MONGODB_URI`, `DB_NAME`, strong `BETTER_AUTH_SECRET`, HTTPS `BETTER_AUTH_URL`, and HTTPS `FRONTEND_URL` (your deployed Vercel origin).
-- Use matching **live** Stripe credentials (`sk_live_...` and the live endpoint `whsec_...`) in production; never mix test and live keys.
-- In the Stripe Dashboard, register the webhook endpoint as `https://<your-api-domain>/api/stripe/webhook` subscribing to:
-  - `checkout.session.completed`
-  - `checkout.session.async_payment_succeeded`
-  - `checkout.session.async_payment_failed`
-  - `checkout.session.expired`
+- Deploy on any Node.js `>=20.19.0` host (Render, Railway, Fly.io, VPS).
+- Set `NODE_ENV=production`, Atlas `MONGODB_URI` (IP allowlisted), `DB_NAME`, strong `BETTER_AUTH_SECRET`, HTTPS `BETTER_AUTH_URL`, and HTTPS `FRONTEND_URL`.
+- Configure **live** Stripe credentials (`sk_live_...` and matching `whsec_...`) and point the Stripe Dashboard webhook to `https://<api-domain>/api/stripe/webhook` for: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, and `checkout.session.expired`.
+- Do **not** run `npm run seed` with default demo credentials on a public production database.
 
 ---
 
-## Troubleshooting
+## Related Documentation
 
-- **MongoDB `ECONNREFUSED` / Atlas timeout:** Verify `MONGODB_URI` in `server/.env`. For Atlas, allowlist your IP in Network Access. For local MongoDB, start `mongod` / the MongoDB service.
-- **CORS blocked:** Add the exact frontend origin (protocol + host + port) to `FRONTEND_URL` (comma-separated for multiple origins).
-- **JWT verification failed (`401`):** Confirm `BETTER_AUTH_URL` matches the exact origin serving `/api/auth/jwks` and that `BETTER_AUTH_SECRET` has not rotated without clearing old sessions.
-- **Webhook signature verification failed (`400`):** Confirm `STRIPE_WEBHOOK_SECRET` matches the active Stripe CLI listener or Dashboard endpoint, and ensure no proxy modifies the raw JSON body.
-- **`503` on upload or checkout:** Confirm `IMGBB_API_KEY` or `STRIPE_SECRET_KEY` is populated in `server/.env` and restart the server.
-- **Multiple backend instances note:** Free-tutor concurrent post locking (`withTutorCreateLock`) is currently in-memory per process; move it to a distributed lock if running multiple replicas. (Bookmarks and Stripe payment idempotency are already atomic in MongoDB.)
+- Frontend setup, routes, components, and Vercel deployment: **[../client/README.md](../client/README.md)**
+- Full-stack overview, Mermaid system architecture, and author details: **[../README.md](../README.md)**
