@@ -2,7 +2,9 @@
 
 Express.js + MongoDB backend powering authentication, role-based authorization, tuition moderation, student applications, bookmarks, verified reviews, ImgBB uploads, and Stripe subscriptions for **MentorLagbe**.
 
+**Live Application:** [https://mentorlagbe-client-red.vercel.app/](https://mentorlagbe-client-red.vercel.app/)
 
+The live URL was reachable during documentation verification and returned HTTP 200. Backend account, database, Stripe, and ImgBB behavior must be confirmed against the deployed environment.
 ---
 
 ## Table of Contents
@@ -76,19 +78,26 @@ Express.js + MongoDB backend powering authentication, role-based authorization, 
 
 ## Technology Stack
 
-| Technology | Version | Purpose |
-| --- | --- | --- |
-| `express` | `^4.22.3` | HTTP server, middleware chain & REST routing |
-| `express-async-errors` | `^3.1.1` | Forwards async handler rejections to centralized error middleware |
-| `mongodb` | `^7.10.0` | Official driver, aggregations, atomic `$expr` updates & indexes |
-| `better-auth` | `^1.7.30` | Email/password auth, cookies, hooks & `EdDSA` JWT plugin |
-| `@better-auth/mongo-adapter` | `^1.7.30` | BetterAuth MongoDB persistence layer |
-| `jose` | `^6.3.1` | Remote JWKS fetching and `EdDSA` JWT verification |
-| `stripe` | `^23.3.0` | Checkout sessions, session retrieval & webhook verification |
-| `multer` | `^2.5.0` | Multipart image buffering (`8MB` limit) |
-| `axios` / `form-data` | `^1.22.0` / `^4.0.7` | Multipart upload forwarding to ImgBB API |
-| `cors` | `^2.8.6` | Origin-allowlisted credentialed CORS |
-| `dotenv` | `^18.0.10` | Loads `server/.env` into `process.env` |
+### Production Dependencies
+
+| Package | Purpose |
+| --- | --- |
+| `express` `^4.22.3` | HTTP server, middleware chain, and REST routing |
+| `express-async-errors` `^3.1.1` | Forwards asynchronous route errors to centralized error handling |
+| `mongodb` `^7.10.0` | MongoDB connection, native queries, aggregation, atomic updates, and indexes |
+| `better-auth` `^1.7.30` | Email/password authentication, sessions, cookies, hooks, and JWT plugin |
+| `@better-auth/mongo-adapter` `^1.7.30` | Persists BetterAuth users, sessions, accounts, and verification records |
+| `jose` `^6.3.1` | Fetches BetterAuth JWKS and verifies EdDSA JWTs |
+| `stripe` `^23.3.0` | Stripe Checkout sessions, payment verification, and webhook signature handling |
+| `multer` `^2.5.0` | Buffers multipart image uploads in memory with an 8 MB limit |
+| `axios` `^1.22.0` | Sends server-proxied ImgBB upload requests |
+| `form-data` `^4.0.7` | Builds multipart form bodies for ImgBB |
+| `cors` `^2.8.6` | Credentialed, allowlisted cross-origin browser access |
+| `dotenv` `^18.0.10` | Loads `server/.env` into `process.env` |
+
+### Development Dependencies
+
+The server has no separate `devDependencies` package. Validation uses Node.js built-in syntax checks through `npm run check`; no test framework or compiler is configured.
 
 **Runtime requirement:** Node.js `>=20.19.0` (ES Modules, `"type": "module"`).
 
@@ -279,7 +288,7 @@ Base URL: `http://localhost:5000`. Protected routes expect `Authorization: Beare
 ```bash
 git clone https://github.com/faiyaz-10/MentorLagbe-Server.git
 cd server
-npm install
+npm ci
 cp .env.example .env      # Fill in MongoDB, BetterAuth, Stripe & ImgBB vars
 ```
 
