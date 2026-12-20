@@ -1,12 +1,19 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { db } from "../db.js";
+import { connectDB, db } from "../db.js";
 import { ObjectId } from "mongodb";
 
-const authBase = (process.env.BETTER_AUTH_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, "");
-const jwks = createRemoteJWKSet(new URL(`${authBase}/api/auth/jwks`));
+const authBase = (
+  process.env.BETTER_AUTH_URL ||
+  (process.env.NODE_ENV === "production" ? "" : `http://localhost:${process.env.PORT || 5000}`)
+).replace(/\/+$/, "");
+const jwks = createRemoteJWKSet(
+  new URL(`${authBase}/api/auth/jwks`),
+  { cooldownDuration: 30000, timeoutDuration: 5000 },
+);
 
 export async function verifyToken(req, res, next) {
   try {
+    await connectDB();
     const header = req.headers.authorization || "";
     const token = header.startsWith("Bearer ") ? header.slice(7).trim() : null;
     if (!token) return res.status(401).json({ message: "Authentication required." });

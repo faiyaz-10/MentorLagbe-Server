@@ -39,7 +39,7 @@ Express.js + MongoDB backend powering authentication, role-based authorization, 
 ### Tuition Management
 
 - **Lifecycle & Moderation:** New posts default to `approvalStatus: "pending"` and `isActive: true`; tutor edits automatically reset `approvalStatus` to `"pending"` so material changes cannot bypass review.
-- **Free / Pro Quotas:** Free tutors cap at `2` non-deleted posts (pending, approved, rejected, active, or closed) guarded by per-tutor write serialization (`withTutorCreateLock`) and fresh DB plan lookups; Pro tutors post without limit.
+- **Free / Pro Quotas:** Free tutors cap at `2` non-deleted posts (pending, approved, rejected, active, or closed), enforced with a MongoDB atomic quota counter and fresh DB plan lookups; Pro tutors post without limit.
 - **Visibility & Cascading Deletes:** Public reads strictly require `approvalStatus: "approved"` and `isActive: true`; deleting a tuition removes its applications and pulls its ID from user bookmarks.
 - **Search, Filtering & Pagination:** Escaped case-insensitive MongoDB regex search (title/subject), subject/class-level/mode filters, and `.skip()`/`.limit()` pagination returning `page`, `currentPage`, `limit`, `total`, `totalItems`, `totalPages`, `hasNextPage`, and `hasPreviousPage`.
 
@@ -270,7 +270,7 @@ Base URL: `http://localhost:5000`. Protected routes expect `Authorization: Beare
 - **Privilege Guards:** Public sign-up cannot assign `admin`; profile updates strip `role`, `plan`, and `savedTuitionIds`; ownership filters protect edits, deletes, cancellations, applicant transitions, and payment history.
 - **Payment Security:** Checkout ignores client amounts/currencies/currencies; webhooks verify raw-body signatures, exact `amount_total`, `currency`, `metadata.app`, `userId`, `userEmail`, and DB role before idempotent upserts.
 - **Secret Hygiene:** Startup checks log only prefix/mode status (never secret values). `server/.gitignore` excludes `.env`, `.env.*`, and `node_modules/`.
-- **Single-process caveat:** `withTutorCreateLock` is in-memory per Node process; swap to a distributed lock if scaling horizontally (bookmarks and Stripe payments are already atomic in MongoDB).
+- **Durable Coordination:** Free-tutor quota reservations and Stripe checkout idempotency are database/Stripe coordination mechanisms rather than process-local locks.
 
 ---
 

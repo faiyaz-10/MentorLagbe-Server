@@ -4,12 +4,15 @@ import { jwt } from "better-auth/plugins";
 import { db } from "./db.js";
 
 const production = process.env.NODE_ENV === "production";
-const trustedOrigins = (process.env.FRONTEND_URL || process.env.CLIENT_URL || "http://localhost:3000")
+const trustedOrigins = (process.env.FRONTEND_URL || process.env.CLIENT_URL || (production ? "" : "http://localhost:3000"))
   .split(",")
   .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
-const baseURL = (process.env.BETTER_AUTH_URL || `http://localhost:${process.env.PORT || 5000}`).replace(/\/+$/, "");
+const baseURL = (
+  process.env.BETTER_AUTH_URL ||
+  (production ? "" : `http://localhost:${process.env.PORT || 5000}`)
+).replace(/\/+$/, "");
 
 export const auth = betterAuth({
   appName: "MentorLagbe",

@@ -114,6 +114,13 @@ try {
       { upsert: true },
     );
   }
+  for (const tutor of tutorProfiles) {
+    const count = await db.collection("tuitions").countDocuments({ tutorEmail: tutor.email });
+    await db.collection("users").updateOne(
+      { email: tutor.email },
+      { $set: { tuitionPostQuotaCount: count, updatedAt: now } },
+    );
+  }
 
   // Connected demo applications (idempotent via unique tuitionId + studentEmail index).
   const appSeeds = [

@@ -1,16 +1,21 @@
 import "dotenv/config";
-import "express-async-errors";
-import express from "express";
-import cors from "cors";
-import { toNodeHandler } from "better-auth/node";
-import { auth } from "./auth.js";
+import app from "./app.js";
 import { connectDB, mongoClient } from "./db.js";
-import apiRouter, { handleStripeWebhook } from "./routes/api.js";
 
-const app = express();
 const port = Number(process.env.PORT || 5000);
 
 // Fail fast with a readable message instead of a generic crash later on.
+if (process.env.NODE_ENV === "production") {
+  const missing = [
+    ["MONGODB_URI", process.env.MONGODB_URI],
+    ["BETTER_AUTH_SECRET", process.env.BETTER_AUTH_SECRET?.length >= 32 ? "set" : ""],
+    ["BETTER_AUTH_URL", process.env.BETTER_AUTH_URL],
+    ["FRONTEND_URL", process.env.FRONTEND_URL || process.env.CLIENT_URL],
+  ].filter(([, value]) => !value).map(([name]) => name);
+  if (missing.length) {
+    throw new Error(`Production configuration missing: ${missing.join(", ")}`);
+  }
+}
 if (!process.env.BETTER_AUTH_SECRET || process.env.BETTER_AUTH_SECRET.length < 32) {
   console.warn("BETTER_AUTH_SECRET is missing or shorter than 32 characters — set it in server/.env.");
 }
@@ -18,9 +23,6 @@ const rawFrontendOrigins = process.env.FRONTEND_URL || process.env.CLIENT_URL ||
 if (!rawFrontendOrigins) {
   console.warn("FRONTEND_URL (or CLIENT_URL) is not set — defaulting CORS/browser origin to http://localhost:3000.");
 }
-const allowedOrigins = (rawFrontendOrigins || "http://localhost:3000")
-  .split(",").map((origin) => origin.trim().replace(/\/+$/, "")).filter(Boolean);
-
 // Safe Stripe configuration status check (never prints secret values).
 const stripeKey = process.env.STRIPE_SECRET_KEY || "";
 const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET || "";
@@ -38,37 +40,6 @@ if (!stripeWebhookSecret) {
 } else if (!stripeWebhookSecret.startsWith("whsec_")) {
   console.warn("STRIPE_WEBHOOK_SECRET has an unexpected prefix (expected whsec_).");
 }
-
-app.set("trust proxy", 1);
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-    return callback(new Error("Origin is not allowed by CORS."));
-  },
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "Stripe-Signature"],
-}));
-// BetterAuth needs the untouched request stream; mount it before express.json().
-app.all("/api/auth/*", toNodeHandler(auth));
-
-// Stripe signature checks require the raw body, so webhook routes must precede JSON parsing.
-// Primary endpoint: /api/stripe/webhook. Alias kept for backwards compatibility: /api/payments/webhook.
-app.post("/api/stripe/webhook", express.raw({ type: "application/json", limit: "1mb" }), handleStripeWebhook);
-app.post("/api/payments/webhook", express.raw({ type: "application/json", limit: "1mb" }), handleStripeWebhook);
-
-app.use(express.json({ limit: "1mb" }));
-app.use("/api", apiRouter);
-
-app.use((_req, res) => res.status(404).json({ message: "API route not found." }));
-app.use((error, _req, res, _next) => {
-  console.error("Unhandled API error:", error);
-  if (error?.code === "LIMIT_FILE_SIZE") {
-    return res.status(413).json({ message: "Image must be smaller than 8MB." });
-  }
-  const status = error.status || 500;
-  res.status(status).json({ message: status === 500 ? "Something went wrong on the server." : error.message });
-});
 
 try {
   await connectDB();

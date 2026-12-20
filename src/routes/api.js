@@ -114,8 +114,6 @@ const STRIPE_PLANS = {
   },
 };
 
-const activeCheckoutLocks = new Set();
-
 function getPrimaryFrontendUrl() {
   const raw = (process.env.FRONTEND_URL || process.env.CLIENT_URL || "").split(",")[0].trim();
   const candidate = raw || (process.env.NODE_ENV === "production" ? "" : "http://localhost:3000");
@@ -664,40 +662,56 @@ router.get("/tutor/tuitions", verifyToken, verifyTutor, async (req, res) => {
   res.json({ data: docs.map(toTuition) });
 });
 
-const tutorCreateLocks = new Map();
-
-function withTutorCreateLock(key, fn) {
-  const previous = tutorCreateLocks.get(key) || Promise.resolve();
-  let release;
-  const current = new Promise((resolve) => { release = resolve; });
-  const tail = previous.then(() => current);
-  tutorCreateLocks.set(key, tail);
-  return previous.then(fn).finally(() => {
-    release();
-    if (tutorCreateLocks.get(key) === tail) tutorCreateLocks.delete(key);
-  });
-}
-
 router.post("/tutor/tuitions", verifyToken, verifyTutor, async (req, res) => {
   try {
     const payload = tuitionPayload(req.body);
-    const created = await withTutorCreateLock(req.user.email, async () => {
-      const tutorDoc = await users.findOne({ email: req.user.email }, { projection: { plan: 1 } });
-      if ((tutorDoc?.plan || "free") !== "pro") {
-        // Free plan cap counts all non-deleted listings (pending, approved, rejected, active, or closed).
-        const count = await tuitions.countDocuments({ tutorEmail: req.user.email });
-        if (count >= 2) {
-          throw paymentError(403, "Free tutors can have up to 2 tuition posts (including pending, approved, and rejected). Upgrade to Pro for unlimited listings.");
-        }
+    let reservedFreePost = false;
+    const tutorDoc = await users.findOne({ email: req.user.email }, { projection: { plan: 1, tuitionPostQuotaCount: 1 } });
+
+    if ((tutorDoc?.plan || "free") !== "pro") {
+      const actualCount = await tuitions.countDocuments({ tutorEmail: req.user.email });
+      if (actualCount >= 2) {
+        throw paymentError(403, "Free tutors can have up to 2 tuition posts (including pending, approved, and rejected). Upgrade to Pro for unlimited listings.");
       }
-      const now = new Date();
-      const doc = {
-        ...payload, tutorId: req.user.id, tutorName: req.user.name, tutorEmail: req.user.email,
-        approvalStatus: "pending", isActive: true, reviews: [], createdAt: now, updatedAt: now,
-      };
+      if (typeof tutorDoc?.tuitionPostQuotaCount !== "number" || tutorDoc.tuitionPostQuotaCount !== actualCount) {
+        await users.updateOne(
+          { email: req.user.email },
+          { $set: { tuitionPostQuotaCount: actualCount, updatedAt: new Date() } },
+        );
+      }
+      const reserved = await users.findOneAndUpdate(
+        {
+          email: req.user.email,
+          plan: { $ne: "pro" },
+          $expr: { $lt: [{ $ifNull: ["$tuitionPostQuotaCount", 0] }, 2] },
+        },
+        { $inc: { tuitionPostQuotaCount: 1 }, $set: { updatedAt: new Date() } },
+        { returnDocument: "after" },
+      );
+      if (!reserved) {
+        throw paymentError(403, "Free tutors can have up to 2 tuition posts (including pending, approved, and rejected). Upgrade to Pro for unlimited listings.");
+      }
+      reservedFreePost = true;
+    }
+
+    const now = new Date();
+    const doc = {
+      ...payload, tutorId: req.user.id, tutorName: req.user.name, tutorEmail: req.user.email,
+      approvalStatus: "pending", isActive: true, reviews: [], createdAt: now, updatedAt: now,
+    };
+    let created;
+    try {
       const result = await tuitions.insertOne(doc);
-      return { ...doc, id: String(result.insertedId) };
-    });
+      created = { ...doc, id: String(result.insertedId) };
+    } catch (error) {
+      if (reservedFreePost) {
+        await users.updateOne(
+          { email: req.user.email, $expr: { $gt: [{ $ifNull: ["$tuitionPostQuotaCount", 0] }, 0] } },
+          { $inc: { tuitionPostQuotaCount: -1 }, $set: { updatedAt: new Date() } },
+        );
+      }
+      throw error;
+    }
     res.status(201).json({ data: created, message: "Tuition submitted for admin review." });
   } catch (error) {
     sendError(res, error?.status || 400, error.message || "Unable to create tuition.");
@@ -744,6 +758,10 @@ router.delete("/tutor/tuitions/:id", verifyToken, verifyTutor, async (req, res) 
     users.updateMany(
       { $or: [{ savedTuitionIds: tuitionId }, { bookmarks: tuitionId }] },
       { $pull: { savedTuitionIds: tuitionId, bookmarks: tuitionId } },
+    ),
+    users.updateOne(
+      { email: req.user.email, $expr: { $gt: [{ $ifNull: ["$tuitionPostQuotaCount", 0] }, 0] } },
+      { $inc: { tuitionPostQuotaCount: -1 }, $set: { updatedAt: new Date() } },
     ),
   ]);
   res.json({ message: "Tuition and its applications were removed." });
@@ -888,11 +906,6 @@ router.post("/payments/checkout", verifyToken, async (req, res) => {
     return sendError(res, 503, "FRONTEND_URL (HTTPS in production) is not properly configured.");
   }
 
-  if (activeCheckoutLocks.has(req.user.id)) {
-    return sendError(res, 429, "A checkout session is already being created. Please wait a moment.");
-  }
-  activeCheckoutLocks.add(req.user.id);
-
   try {
     const metadata = {
       app: "mentorlagbe",
@@ -921,6 +934,8 @@ router.post("/payments/checkout", verifyToken, async (req, res) => {
       success_url: `${frontendUrl}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${frontendUrl}/payment/cancel`,
       billing_address_collection: "auto",
+    }, {
+      idempotencyKey: `mentorlagbe_${req.user.id}_${plan.role}_${Math.floor(Date.now() / 60000)}`,
     });
     if (!session.url) {
       return sendError(res, 502, "Stripe did not return a checkout URL. Please try again.");
@@ -929,8 +944,6 @@ router.post("/payments/checkout", verifyToken, async (req, res) => {
   } catch (error) {
     console.error("Stripe checkout error:", error?.message || error);
     sendError(res, 502, "Could not start secure checkout. Please try again.");
-  } finally {
-    activeCheckoutLocks.delete(req.user.id);
   }
 });
 
