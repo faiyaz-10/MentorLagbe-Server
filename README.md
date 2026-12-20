@@ -2,7 +2,6 @@
 
 Express.js + MongoDB backend powering authentication, role-based authorization, tuition moderation, student applications, bookmarks, verified reviews, ImgBB uploads, and Stripe subscriptions for **MentorLagbe**.
 
-**Frontend Docs:** [../client/README.md](../client/README.md) · **Full-Stack Overview:** [../README.md](../README.md) · **Client Repo:** [github.com/faiyaz-10/MentorLagbe-Client](https://github.com/faiyaz-10/MentorLagbe-Client.git) · **Server Repo:** [github.com/faiyaz-10/MentorLagbe-Server](https://github.com/faiyaz-10/MentorLagbe-Server.git)
 
 ---
 
