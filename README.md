@@ -369,8 +369,3 @@ All API errors return JSON `{ "message": "<safe user-facing message>" }` without
 - Do **not** run `npm run seed` with default demo credentials on a public production database.
 
 ---
-
-## Related Documentation
-
-- Frontend setup, routes, components, and Vercel deployment: **[../client/README.md](../client/README.md)**
-- Full-stack overview, Mermaid system architecture, and author details: **[../README.md](../README.md)**
